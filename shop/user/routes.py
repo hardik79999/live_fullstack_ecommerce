@@ -1,11 +1,15 @@
+import os
 import random
+import re
 import string
+import uuid
 from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
+from werkzeug.utils import secure_filename
 
-from shop.extensions import db
+from shop.extensions import bcrypt, db
 from shop.models import (
     Address,
     CartItem,
@@ -25,18 +29,22 @@ from shop.models import (
     User,
     Wishlist,
 )
+from shop.profile_models import UserProfileMedia
 from shop.utils.api_response import error_response, success_response
 from shop.utils.decorators import customer_required
-from shop.utils.email_service import send_order_status_email, send_payment_otp_email
+from shop.utils.email_service import send_order_status_email, send_payment_otp_email, send_profile_otp_email
 
 user_bp = Blueprint('user', __name__)
 
 PAYMENT_OTP_EXPIRY_MINUTES = 10
+PROFILE_OTP_EXPIRY_MINUTES = 5
+PROFILE_SENSITIVE_ACTION = OTPAction.password_reset
 VIRTUAL_PAYMENT_METHODS = {
     PaymentMethod.card,
     PaymentMethod.upi,
     PaymentMethod.netbanking,
 }
+EMAIL_PATTERN = re.compile(r"^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$", re.IGNORECASE)
 
 
 class CheckoutFlowError(Exception):
@@ -44,8 +52,229 @@ class CheckoutFlowError(Exception):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+
+
 def _format_timestamp(value):
     return value.strftime("%Y-%m-%d %H:%M:%S") if value else None
+
+
+def _get_active_profile_media(user):
+    profile_media = getattr(user, 'profile_media', None)
+    if profile_media and profile_media.is_active:
+        return profile_media
+    return None
+
+
+def _get_profile_image_url(user):
+    profile_media = _get_active_profile_media(user)
+    return profile_media.image_url if profile_media else None
+
+
+def _build_profile_payload(user):
+    addresses = []
+    wishlist_count = 0
+
+    if user.role.role_name == 'customer':
+        addresses = [{
+            "uuid": address.uuid,
+            "full_name": address.full_name,
+            "phone_number": address.phone_number,
+            "street": address.street,
+            "city": address.city,
+            "state": address.state,
+            "pincode": address.pincode,
+            "is_default": address.is_default,
+        } for address in user.addresses if address.is_active]
+
+        wishlist_count = Wishlist.query.filter_by(
+            user_id=user.id,
+            is_active=True,
+        ).count()
+
+    return {
+        "uuid": user.uuid,
+        "username": user.username,
+        "email": user.email,
+        "phone": user.phone,
+        "role": user.role.role_name,
+        "is_active": user.is_active,
+        "is_verified": user.is_verified,
+        "created_at": _format_timestamp(user.created_at),
+        "addresses": addresses,
+        "wishlist_count": wishlist_count,
+        "offer_summary": _serialize_coupon_summary(),
+        "profile_image_url": _get_profile_image_url(user),
+    }
+
+
+def _is_valid_email(email):
+    return bool(EMAIL_PATTERN.match(str(email or '').strip()))
+
+
+def _validate_password_strength(password):
+    password = str(password or '')
+    if len(password) < 8:
+        return "Password must be at least 8 characters long."
+    if not re.search(r"[A-Z]", password):
+        return "Password must include at least one uppercase letter."
+    if not re.search(r"[a-z]", password):
+        return "Password must include at least one lowercase letter."
+    if not re.search(r"\d", password):
+        return "Password must include at least one number."
+    return None
+
+
+def _get_request_payload():
+    is_form_request = bool(request.content_type and 'multipart/form-data' in request.content_type)
+    payload = request.form if is_form_request else (request.get_json(silent=True) or {})
+    return payload, is_form_request
+
+
+def _get_profile_image_file():
+    image_file = request.files.get('profile_image')
+    if not image_file or not image_file.filename:
+        return None
+    return image_file
+
+
+def _allowed_profile_image(filename):
+    allowed_extensions = current_app.config.get('PROFILE_ALLOWED_EXTENSIONS') or {'png', 'jpg', 'jpeg'}
+    return '.' in filename and filename.rsplit('.', 1)[1].lower() in allowed_extensions
+
+
+def _validate_profile_image_file(image_file):
+    if not image_file:
+        return None
+
+    filename = str(image_file.filename or '').strip()
+    if not filename:
+        return "Please choose a valid image file."
+
+    if not _allowed_profile_image(filename):
+        return "Profile image must be a JPG or PNG file."
+
+    content_type = str(image_file.mimetype or '').lower()
+    if content_type and content_type not in {'image/jpeg', 'image/jpg', 'image/png'}:
+        return "Only JPG and PNG images are supported for profile photos."
+
+    return None
+
+
+def _save_profile_image(image_file):
+    upload_dir = current_app.config.get('PROFILE_UPLOAD_FOLDER')
+    if not upload_dir:
+        upload_dir = os.path.join(current_app.static_folder, 'uploads', 'profiles')
+
+    os.makedirs(upload_dir, exist_ok=True)
+
+    original_filename = secure_filename(str(image_file.filename or 'profile-image'))
+    unique_filename = f"{uuid.uuid4().hex}_{original_filename}"
+    upload_path = os.path.join(upload_dir, unique_filename)
+    image_file.save(upload_path)
+    return f"/static/uploads/profiles/{unique_filename}"
+
+
+def _invalidate_unused_profile_otps(user_id, actor_id):
+    Otp.query.filter_by(
+        user_id=user_id,
+        order_id=None,
+        action=PROFILE_SENSITIVE_ACTION,
+        is_used=False,
+        is_active=True,
+    ).update({
+        "is_used": True,
+        "updated_by": actor_id,
+    }, synchronize_session=False)
+
+
+def _generate_profile_otp(user):
+    otp_code = f"{random.randint(0, 999999):06d}"
+    otp_entry = Otp(
+        user_id=user.id,
+        order_id=None,
+        otp_code=otp_code,
+        action=PROFILE_SENSITIVE_ACTION,
+        is_used=False,
+        expires_at=datetime.utcnow() + timedelta(minutes=PROFILE_OTP_EXPIRY_MINUTES),
+        created_by=user.id,
+        updated_by=user.id,
+        is_active=True,
+    )
+    db.session.add(otp_entry)
+    return otp_entry, otp_code
+
+
+def _parse_profile_update_changes(user, payload):
+    provided_keys = set(payload.keys()) if hasattr(payload, 'keys') else set()
+    changes = {}
+    sensitive_fields = []
+
+    name_value = None
+    if 'name' in provided_keys or 'username' in provided_keys:
+        name_value = str(payload.get('name') or payload.get('username') or '').strip()
+        if not name_value:
+            return None, None, "Name cannot be empty."
+        if len(name_value) < 2:
+            return None, None, "Name must be at least 2 characters long."
+        if len(name_value) > 80:
+            return None, None, "Name cannot be longer than 80 characters."
+        if name_value != user.username:
+            existing_user = User.query.filter(
+                User.id != user.id,
+                User.username == name_value,
+            ).first()
+            if existing_user:
+                return None, None, "This name is already taken by another account."
+            changes['username'] = name_value
+
+    email_value = None
+    if 'email' in provided_keys:
+        email_value = str(payload.get('email') or '').strip().lower()
+        if not email_value:
+            return None, None, "Email cannot be empty."
+        if email_value != str(user.email or '').strip().lower():
+            if not _is_valid_email(email_value):
+                return None, None, "Please enter a valid email address."
+            existing_email = User.query.filter(
+                User.id != user.id,
+                db.func.lower(User.email) == email_value,
+            ).first()
+            if existing_email:
+                return None, None, "This email is already registered to another account."
+            changes['email'] = email_value
+            sensitive_fields.append('email')
+
+    if 'password' in provided_keys:
+        password_value = str(payload.get('password') or '')
+        if password_value:
+            password_error = _validate_password_strength(password_value)
+            if password_error:
+                return None, None, password_error
+
+            if not bcrypt.check_password_hash(user.password, password_value):
+                changes['password'] = password_value
+                sensitive_fields.append('password')
+
+    return changes, sensitive_fields, None
+
+
+def _upsert_profile_media(user, image_url):
+    profile_media = UserProfileMedia.query.filter_by(user_id=user.id).first()
+    if profile_media:
+        profile_media.image_url = image_url
+        profile_media.is_active = True
+        profile_media.updated_by = user.id
+        return profile_media
+
+    profile_media = UserProfileMedia(
+        user_id=user.id,
+        image_url=image_url,
+        created_by=user.id,
+        updated_by=user.id,
+        is_active=True,
+    )
+    db.session.add(profile_media)
+    return profile_media
 
 
 def _get_primary_image(product):
@@ -824,47 +1053,123 @@ def _build_tracking_payload(order):
 @jwt_required()
 def get_profile():
     user_uuid = get_jwt_identity()
-    user = User.query.filter_by(uuid=user_uuid).first()
+    user = User.query.filter_by(uuid=user_uuid, is_active=True).first()
 
     if not user:
         return error_response("User not found", status_code=404)
 
-    addresses = []
-    wishlist_count = 0
-
-    if user.role.role_name == 'customer':
-        addresses = [{
-            "uuid": address.uuid,
-            "full_name": address.full_name,
-            "phone_number": address.phone_number,
-            "street": address.street,
-            "city": address.city,
-            "state": address.state,
-            "pincode": address.pincode,
-            "is_default": address.is_default,
-        } for address in user.addresses if address.is_active]
-
-        wishlist_count = Wishlist.query.filter_by(
-            user_id=user.id,
-            is_active=True,
-        ).count()
-
     return success_response(
         "Welcome to your protected profile!",
-        user={
-            "uuid": user.uuid,
-            "username": user.username,
-            "email": user.email,
-            "phone": user.phone,
-            "role": user.role.role_name,
-            "is_active": user.is_active,
-            "is_verified": user.is_verified,
-            "created_at": _format_timestamp(user.created_at),
-            "addresses": addresses,
-            "wishlist_count": wishlist_count,
-            "offer_summary": _serialize_coupon_summary(),
-        },
+        user=_build_profile_payload(user),
     )
+
+
+@user_bp.route('/profile', methods=['PATCH'])
+@jwt_required()
+def update_profile():
+    user_uuid = get_jwt_identity()
+    user = User.query.filter_by(uuid=user_uuid, is_active=True).first()
+
+    if not user:
+        return error_response("User not found", status_code=404)
+
+    payload, _ = _get_request_payload()
+    changes, sensitive_fields, validation_error = _parse_profile_update_changes(user, payload)
+    if validation_error:
+        return error_response(validation_error, status_code=400)
+
+    image_file = _get_profile_image_file()
+    image_error = _validate_profile_image_file(image_file)
+    if image_error:
+        return error_response(image_error, status_code=400)
+
+    otp_code = str(payload.get('otp_code') or payload.get('otp') or '').strip()
+    has_image_change = image_file is not None
+    has_any_change = bool(changes or has_image_change)
+
+    if not has_any_change:
+        return error_response("No changes detected to update.", status_code=400)
+
+    if sensitive_fields and not otp_code:
+        try:
+            _invalidate_unused_profile_otps(user.id, user.id)
+            _, otp_code_value = _generate_profile_otp(user)
+            db.session.commit()
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception("Failed to generate profile OTP")
+            return error_response("Failed to start secure verification. Please try again.", status_code=500)
+
+        email_sent = send_profile_otp_email(
+            customer_email=user.email,
+            customer_name=user.username or 'Customer',
+            otp_code=otp_code_value,
+            expires_in_minutes=PROFILE_OTP_EXPIRY_MINUTES,
+        )
+
+        return success_response(
+            "OTP sent to your current registered email." if email_sent else "OTP generated, but the email could not be delivered. Please try again.",
+            require_otp=True,
+            otp_verified=False,
+            current_email=user.email,
+            expires_in_minutes=PROFILE_OTP_EXPIRY_MINUTES,
+            fields_requiring_otp=sensitive_fields,
+            email_status="sent" if email_sent else "failed",
+        )
+
+    try:
+        if sensitive_fields:
+            otp_entry = Otp.query.filter_by(
+                user_id=user.id,
+                order_id=None,
+                otp_code=otp_code,
+                action=PROFILE_SENSITIVE_ACTION,
+                is_used=False,
+                is_active=True,
+            ).with_for_update().order_by(Otp.created_at.desc()).first()
+
+            if not otp_entry:
+                db.session.rollback()
+                return error_response("Invalid OTP code. Please try again.", status_code=400)
+
+            if otp_entry.expires_at and otp_entry.expires_at < datetime.utcnow():
+                db.session.rollback()
+                return error_response("OTP has expired. Please request a new one.", status_code=400)
+
+            otp_entry.is_used = True
+            otp_entry.updated_by = user.id
+
+        if 'username' in changes:
+            user.username = changes['username']
+
+        if 'email' in changes:
+            user.email = changes['email']
+
+        if 'password' in changes:
+            user.password = bcrypt.generate_password_hash(changes['password']).decode('utf-8')
+
+        if has_image_change:
+            image_url = _save_profile_image(image_file)
+            _upsert_profile_media(user, image_url)
+
+        user.updated_by = user.id
+
+        if sensitive_fields:
+            _invalidate_unused_profile_otps(user.id, user.id)
+
+        db.session.commit()
+        db.session.refresh(user)
+
+        return success_response(
+            "OTP verified. Profile updated successfully." if sensitive_fields else "Profile updated successfully.",
+            require_otp=False,
+            otp_verified=bool(sensitive_fields),
+            user=_build_profile_payload(user),
+        )
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("Failed to update profile")
+        return error_response("Failed to update profile. Please try again.", status_code=500)
 
 
 @user_bp.route('/products', methods=['GET'])

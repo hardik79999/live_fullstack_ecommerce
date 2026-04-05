@@ -92,9 +92,24 @@ const AppState = {
         localStorage.removeItem(CONFIG.TOKEN_KEY);
         localStorage.removeItem(CONFIG.USER_KEY);
         localStorage.removeItem(CONFIG.PAYMENT_OTP_KEY);
+        ProfileUpdateState?.clearPending?.();
         localStorage.setItem(CONFIG.CART_KEY, JSON.stringify(this.cart));
         this.updateCartBadge();
         console.log('[STATE] Cleared');
+    },
+};
+
+const ProfileUpdateState = {
+    original: {
+        username: '',
+        email: '',
+        profileImageUrl: '',
+    },
+    pending: null,
+    otpMeta: null,
+    clearPending() {
+        this.pending = null;
+        this.otpMeta = null;
     },
 };
 
@@ -242,6 +257,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('payment-otp-input')?.addEventListener('input', () => {
         clearPaymentOtpInlineError();
     });
+
+    document.getElementById('profile-otp-input')?.addEventListener('input', () => {
+        clearProfileOtpInlineError();
+    });
+
+    document.getElementById('profile-image-input')?.addEventListener('change', handleProfileImageSelection);
     
     // Route to current hash
     router();
@@ -856,6 +877,19 @@ const API = {
         return response;
     },
 
+    async updateProfile(formData, requestConfig = {}) {
+        return this.call('/user/profile', 'PATCH', formData, requestConfig);
+    },
+
+    async updateProfileDetailed(formData) {
+        return this.call(
+            '/user/profile',
+            'PATCH',
+            formData,
+            { suppressErrorToast: true, includeResponseMeta: true }
+        );
+    },
+
     async fetchCart() {
         return this.call('/user/cart', 'GET');
     },
@@ -1035,6 +1069,8 @@ const ui = {
         if (usernameEl) usernameEl.textContent = user?.username || user?.email || '';
         if (emailEl) emailEl.textContent = user?.email || '';
         if (roleEl) roleEl.textContent = user?.role || 'Unknown';
+
+        populateProfileEditor(user);
     },
 
     renderOrders(orders) {
@@ -3370,3 +3406,549 @@ async function loadOrderTracking(orderUuid) {
 
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 // ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+function getProfileInitials(name = '') {
+    const parts = String(name || '')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+
+    if (parts.length === 0) {
+        return 'U';
+    }
+
+    return parts
+        .slice(0, 2)
+        .map((part) => part.charAt(0).toUpperCase())
+        .join('');
+}
+
+function renderProfileAvatar(imageUrl, displayName) {
+    const imageEl = document.getElementById('profile-avatar-image');
+    const fallbackEl = document.getElementById('profile-avatar-fallback');
+    const resolvedImageUrl = imageUrl ? buildImageUrl(imageUrl) : '';
+
+    if (fallbackEl) {
+        fallbackEl.textContent = getProfileInitials(displayName || AppState.user?.username || AppState.user?.email || 'User');
+    }
+
+    if (!imageEl) {
+        return;
+    }
+
+    if (!resolvedImageUrl) {
+        imageEl.removeAttribute('src');
+        imageEl.classList.add('hidden');
+        fallbackEl?.classList.remove('hidden');
+        return;
+    }
+
+    imageEl.onerror = () => {
+        imageEl.classList.add('hidden');
+        fallbackEl?.classList.remove('hidden');
+    };
+
+    imageEl.src = resolvedImageUrl;
+    imageEl.classList.remove('hidden');
+    fallbackEl?.classList.add('hidden');
+}
+
+function populateProfileEditor(user = {}) {
+    const nameInput = document.getElementById('profile-name-input');
+    const emailInput = document.getElementById('profile-email-input');
+    const passwordInput = document.getElementById('profile-password-input');
+    const imageInput = document.getElementById('profile-image-input');
+    const statusEl = document.getElementById('profile-form-status');
+
+    ProfileUpdateState.original = {
+        username: user?.username || '',
+        email: String(user?.email || '').toLowerCase(),
+        profileImageUrl: user?.profile_image_url || '',
+    };
+
+    if (nameInput) {
+        nameInput.value = user?.username || '';
+    }
+
+    if (emailInput) {
+        emailInput.value = user?.email || '';
+    }
+
+    if (passwordInput) {
+        passwordInput.value = '';
+    }
+
+    if (imageInput) {
+        imageInput.value = '';
+    }
+
+    if (statusEl) {
+        statusEl.textContent = 'Only changed fields are submitted. Email and password updates will pause for OTP verification before anything is saved.';
+    }
+
+    renderProfileAvatar(user?.profile_image_url || '', user?.username || user?.email || 'User');
+}
+
+function validateProfilePassword(password = '') {
+    if (password.length < 8) {
+        return 'Password must be at least 8 characters long.';
+    }
+    if (!/[A-Z]/.test(password)) {
+        return 'Password must include at least one uppercase letter.';
+    }
+    if (!/[a-z]/.test(password)) {
+        return 'Password must include at least one lowercase letter.';
+    }
+    if (!/\d/.test(password)) {
+        return 'Password must include at least one number.';
+    }
+    return '';
+}
+
+function handleProfileImageSelection(event) {
+    const file = event?.target?.files?.[0];
+    const currentName = document.getElementById('profile-name-input')?.value?.trim()
+        || ProfileUpdateState.original.username
+        || AppState.user?.username
+        || AppState.user?.email
+        || 'User';
+
+    if (!file) {
+        renderProfileAvatar(ProfileUpdateState.original.profileImageUrl, currentName);
+        return;
+    }
+
+    const fileName = String(file.name || '').toLowerCase();
+    if (!/\.(jpg|jpeg|png)$/.test(fileName)) {
+        event.target.value = '';
+        renderProfileAvatar(ProfileUpdateState.original.profileImageUrl, currentName);
+        showToast('Profile image must be a JPG or PNG file.', 'warning');
+        return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = (loadEvent) => {
+        renderProfileAvatar(loadEvent?.target?.result || '', currentName);
+    };
+    reader.readAsDataURL(file);
+}
+
+function collectProfileUpdateDraft() {
+    const nameInput = document.getElementById('profile-name-input');
+    const emailInput = document.getElementById('profile-email-input');
+    const passwordInput = document.getElementById('profile-password-input');
+    const imageInput = document.getElementById('profile-image-input');
+
+    if (!nameInput || !emailInput) {
+        showToast('Profile form is unavailable right now. Please refresh the page.', 'error');
+        return null;
+    }
+
+    const nextName = String(nameInput.value || '').trim();
+    const nextEmail = String(emailInput.value || '').trim().toLowerCase();
+    const nextPassword = String(passwordInput?.value || '');
+    const profileImageFile = imageInput?.files?.[0] || null;
+
+    if (!nextName) {
+        showToast('Name cannot be empty.', 'warning');
+        nameInput.focus();
+        return null;
+    }
+
+    if (!nextEmail) {
+        showToast('Email cannot be empty.', 'warning');
+        emailInput.focus();
+        return null;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+        showToast('Please enter a valid email address.', 'warning');
+        emailInput.focus();
+        return null;
+    }
+
+    if (nextPassword) {
+        const passwordError = validateProfilePassword(nextPassword);
+        if (passwordError) {
+            showToast(passwordError, 'warning');
+            passwordInput?.focus();
+            return null;
+        }
+    }
+
+    const draft = {};
+    if (nextName !== ProfileUpdateState.original.username) {
+        draft.name = nextName;
+    }
+
+    if (nextEmail !== String(ProfileUpdateState.original.email || '').toLowerCase()) {
+        draft.email = nextEmail;
+    }
+
+    if (nextPassword) {
+        draft.password = nextPassword;
+    }
+
+    if (profileImageFile) {
+        draft.profileImageFile = profileImageFile;
+    }
+
+    if (!Object.keys(draft).length) {
+        showToast('No changes detected to update.', 'warning');
+        return null;
+    }
+
+    return draft;
+}
+
+function buildPendingProfileUpdateFormData(otpCode = '') {
+    if (!ProfileUpdateState.pending) {
+        return null;
+    }
+
+    const formData = new FormData();
+    const pending = ProfileUpdateState.pending;
+    const shouldAttachImage = Boolean(otpCode) || !(pending.email || pending.password);
+
+    if (typeof pending.name === 'string') {
+        formData.append('name', pending.name);
+    }
+
+    if (typeof pending.email === 'string') {
+        formData.append('email', pending.email);
+    }
+
+    if (typeof pending.password === 'string' && pending.password) {
+        formData.append('password', pending.password);
+    }
+
+    if (shouldAttachImage && pending.profileImageFile instanceof File) {
+        formData.append('profile_image', pending.profileImageFile);
+    }
+
+    if (otpCode) {
+        formData.append('otp_code', otpCode);
+    }
+
+    return formData;
+}
+
+function setProfileUpdateFormLoading(isLoading, label = 'Save Changes') {
+    const button = document.getElementById('profile-update-button');
+    const statusEl = document.getElementById('profile-form-status');
+    const defaultStatus = 'Only changed fields are submitted. Email and password updates will pause for OTP verification before anything is saved.';
+
+    if (button) {
+        if (!button.dataset.defaultLabel) {
+            button.dataset.defaultLabel = button.textContent.trim() || 'Save Changes';
+        }
+        button.disabled = Boolean(isLoading);
+        button.textContent = isLoading ? label : (button.dataset.defaultLabel || 'Save Changes');
+    }
+
+    if (statusEl && isLoading) {
+        statusEl.textContent = label === 'Sending OTP...'
+            ? 'Sending a secure OTP to your current registered email.'
+            : 'Saving your profile updates securely.';
+    } else if (statusEl) {
+        statusEl.textContent = defaultStatus;
+    }
+}
+
+function getProfileOtpFieldLabel(fields = []) {
+    if (!Array.isArray(fields) || fields.length === 0) {
+        return 'Sensitive change';
+    }
+
+    return fields
+        .map((field) => {
+            if (field === 'email') return 'Email';
+            if (field === 'password') return 'Password';
+            return String(field || '').replace(/_/g, ' ');
+        })
+        .join(' + ');
+}
+
+function setProfileOtpLoading(isLoading, label = 'Verify & Update') {
+    const verifyButton = document.getElementById('profile-otp-verify-button');
+    const resendButton = document.getElementById('profile-otp-resend');
+    const input = document.getElementById('profile-otp-input');
+
+    if (verifyButton) {
+        verifyButton.disabled = Boolean(isLoading);
+        verifyButton.textContent = isLoading ? 'Verifying...' : label;
+    }
+
+    if (resendButton) {
+        resendButton.disabled = Boolean(isLoading);
+    }
+
+    if (input) {
+        input.disabled = Boolean(isLoading);
+    }
+}
+
+function setProfileOtpInlineError(message = '') {
+    const input = document.getElementById('profile-otp-input');
+    const errorEl = document.getElementById('profile-otp-input-error');
+    const hasMessage = Boolean(String(message || '').trim());
+
+    if (input) {
+        input.classList.toggle('is-error', hasMessage);
+    }
+
+    if (errorEl) {
+        errorEl.textContent = hasMessage ? String(message).trim() : '';
+        errorEl.classList.toggle('hidden', !hasMessage);
+    }
+}
+
+function clearProfileOtpInlineError() {
+    setProfileOtpInlineError('');
+}
+
+function showProfileOtpModal(meta = {}) {
+    const modal = document.getElementById('profile-otp-modal');
+    const otpInput = document.getElementById('profile-otp-input');
+    const emailEl = document.getElementById('profile-otp-email');
+    const statusEl = document.getElementById('profile-otp-status');
+    const targetEl = document.getElementById('profile-otp-target');
+    const fieldsEl = document.getElementById('profile-otp-fields');
+    const expiryEl = document.getElementById('profile-otp-expiry');
+    const maskedEmail = maskEmailAddress(meta.current_email || AppState.user?.email || '');
+    const emailFailed = meta.email_status === 'failed';
+
+    ProfileUpdateState.otpMeta = {
+        ...(ProfileUpdateState.otpMeta || {}),
+        ...meta,
+    };
+
+    if (!modal) {
+        return;
+    }
+
+    if (emailEl) {
+        emailEl.textContent = maskedEmail;
+    }
+
+    if (statusEl) {
+        statusEl.textContent = emailFailed
+            ? 'OTP email delivery failed. Use Resend OTP to send a fresh code.'
+            : `Enter the 6-digit OTP sent to ${maskedEmail}.`;
+        statusEl.classList.toggle('is-warning', emailFailed);
+    }
+
+    if (targetEl) {
+        targetEl.textContent = 'Account security';
+    }
+
+    if (fieldsEl) {
+        fieldsEl.textContent = getProfileOtpFieldLabel(meta.fields_requiring_otp);
+    }
+
+    if (expiryEl) {
+        expiryEl.textContent = `${meta.expires_in_minutes || 5} min expiry`;
+    }
+
+    modal.classList.remove('hidden');
+    modal.setAttribute('aria-hidden', 'false');
+    clearProfileOtpInlineError();
+    setProfileOtpLoading(false);
+
+    window.setTimeout(() => {
+        otpInput?.focus();
+    }, 80);
+}
+
+function closeProfileOtpModal(clearPending = false) {
+    const modal = document.getElementById('profile-otp-modal');
+    const otpInput = document.getElementById('profile-otp-input');
+
+    if (modal) {
+        modal.classList.add('hidden');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+
+    if (otpInput) {
+        otpInput.value = '';
+    }
+
+    clearProfileOtpInlineError();
+    setProfileOtpLoading(false);
+
+    if (clearPending) {
+        ProfileUpdateState.clearPending();
+    }
+}
+
+async function executeProfileUpdateRequest(otpCode = '') {
+    const formData = buildPendingProfileUpdateFormData(otpCode);
+    if (!formData) {
+        showToast('No pending profile update found. Please submit your changes again.', 'warning');
+        return null;
+    }
+
+    return API.updateProfileDetailed(formData);
+}
+
+async function finalizeProfileUpdateSuccess(payload = {}) {
+    const passwordInput = document.getElementById('profile-password-input');
+    const imageInput = document.getElementById('profile-image-input');
+    const successMessage = String(payload?.message || 'Profile updated successfully.');
+
+    if (passwordInput) {
+        passwordInput.value = '';
+    }
+
+    if (imageInput) {
+        imageInput.value = '';
+    }
+
+    closeProfileOtpModal(true);
+    setProfileUpdateFormLoading(false);
+
+    if (payload?.otp_verified && !successMessage.toLowerCase().includes('otp verified')) {
+        showToast('OTP verified successfully.', 'success');
+    }
+
+    showToast(successMessage, 'success');
+    await loadProfile();
+}
+
+async function handleProfileUpdate(event) {
+    event?.preventDefault();
+
+    const draft = collectProfileUpdateDraft();
+    if (!draft) {
+        return;
+    }
+
+    ProfileUpdateState.pending = draft;
+    const requiresOtp = Boolean(draft.email || draft.password);
+    setProfileUpdateFormLoading(true, requiresOtp ? 'Sending OTP...' : 'Saving Changes...');
+
+    try {
+        const response = await executeProfileUpdateRequest();
+        if (!response) {
+            showToast('Unable to update profile right now. Please try again.', 'error');
+            return;
+        }
+
+        if (!response.ok) {
+            showToast(response.message || 'Failed to update profile.', 'error');
+            return;
+        }
+
+        const payload = response.data || {};
+        if (payload.require_otp) {
+            showProfileOtpModal(payload);
+            showToast(
+                payload.message || 'OTP sent to your current registered email.',
+                payload.email_status === 'failed' ? 'warning' : 'success'
+            );
+            setProfileUpdateFormLoading(false);
+            return;
+        }
+
+        await finalizeProfileUpdateSuccess(payload);
+    } finally {
+        setProfileUpdateFormLoading(false);
+    }
+}
+
+async function submitProfileUpdateOtp(event) {
+    event?.preventDefault();
+
+    if (!ProfileUpdateState.pending) {
+        showToast('No pending profile update found. Please submit your changes again.', 'warning');
+        closeProfileOtpModal(true);
+        return;
+    }
+
+    const otpInput = document.getElementById('profile-otp-input');
+    const otpCode = String(otpInput?.value || '').trim();
+
+    clearProfileOtpInlineError();
+
+    if (!/^\d{6}$/.test(otpCode)) {
+        setProfileOtpInlineError('Please enter a valid 6-digit OTP.');
+        otpInput?.focus();
+        return;
+    }
+
+    setProfileOtpLoading(true);
+
+    try {
+        const response = await executeProfileUpdateRequest(otpCode);
+        if (!response) {
+            setProfileOtpInlineError('Unable to verify OTP right now. Please try again.');
+            showToast('Unable to verify OTP right now. Please try again.', 'error');
+            return;
+        }
+
+        if (!response.ok) {
+            if (response.status === 401) {
+                return;
+            }
+
+            setProfileOtpInlineError(response.message || 'Invalid OTP code. Please try again.');
+            otpInput?.focus();
+            otpInput?.select?.();
+            showToast(response.message || 'Invalid OTP code. Please try again.', 'error');
+            return;
+        }
+
+        await finalizeProfileUpdateSuccess(response.data || {});
+    } finally {
+        setProfileOtpLoading(false);
+    }
+}
+
+async function resendProfileUpdateOtp() {
+    if (!ProfileUpdateState.pending) {
+        showToast('No pending profile update found. Please submit your changes again.', 'warning');
+        closeProfileOtpModal(true);
+        return;
+    }
+
+    const resendButton = document.getElementById('profile-otp-resend');
+    if (resendButton) {
+        resendButton.disabled = true;
+        resendButton.textContent = 'Sending...';
+    }
+
+    try {
+        const response = await executeProfileUpdateRequest();
+        if (!response) {
+            showToast('Unable to resend OTP right now. Please try again.', 'error');
+            return;
+        }
+
+        if (!response.ok) {
+            showToast(response.message || 'Failed to resend OTP.', 'error');
+            return;
+        }
+
+        const payload = response.data || {};
+        if (payload.require_otp) {
+            showProfileOtpModal(payload);
+            showToast(
+                payload.message || 'OTP sent again to your current registered email.',
+                payload.email_status === 'failed' ? 'warning' : 'success'
+            );
+            return;
+        }
+
+        await finalizeProfileUpdateSuccess(payload);
+    } finally {
+        if (resendButton) {
+            resendButton.disabled = false;
+            resendButton.textContent = 'Resend OTP';
+        }
+    }
+}
+
+window.handleProfileUpdate = handleProfileUpdate;
+window.submitProfileUpdateOtp = submitProfileUpdateOtp;
+window.resendProfileUpdateOtp = resendProfileUpdateOtp;
+window.closeProfileOtpModal = closeProfileOtpModal;

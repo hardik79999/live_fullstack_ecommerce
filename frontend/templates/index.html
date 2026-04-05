@@ -20,7 +20,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="../static/css/style.css">
     <link rel="stylesheet" href="../static/css/storefront.css">
-    <link rel="stylesheet" href="../static/css/app-experience.css?v=20260403-otp-fix">
+    <link rel="stylesheet" href="../static/css/app-experience.css?v=20260405-profile-update">
 </head>
 <body class="app-body bg-gray-50">
     <div class="app-orb app-orb-one" aria-hidden="true"></div>
@@ -875,21 +875,67 @@
             <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
                 <!-- Profile Info -->
                 <div class="md:col-span-2">
-                    <div class="bg-white rounded-lg shadow p-6 mb-6">
-                        <h3 class="text-xl font-bold text-gray-900 mb-4">Profile Information</h3>
-                        <div class="space-y-4">
-                            <div>
-                                <label class="text-sm text-gray-600">Username</label>
-                                <p id="profile-username" class="text-lg font-semibold text-gray-900"></p>
+                    <div class="bg-white rounded-lg shadow p-6 mb-6 surface-card profile-editor-card">
+                        <div class="profile-editor-shell">
+                            <div class="profile-editor-identity">
+                                <div class="profile-avatar-frame">
+                                    <img id="profile-avatar-image" class="profile-avatar-image hidden" alt="Profile photo">
+                                    <div id="profile-avatar-fallback" class="profile-avatar-fallback">U</div>
+                                </div>
+                                <div class="profile-editor-summary">
+                                    <div>
+                                        <p class="section-eyebrow profile-eyebrow">Account Studio</p>
+                                        <h3 class="text-2xl font-bold text-gray-900">Profile Information</h3>
+                                        <p class="profile-editor-copy">Update only what you want. Name changes save directly, while email and password updates are protected with an OTP sent to your current registered email.</p>
+                                    </div>
+
+                                    <div class="profile-editor-meta">
+                                        <div class="profile-meta-card">
+                                            <label class="text-sm text-gray-600">Username</label>
+                                            <p id="profile-username" class="text-lg font-semibold text-gray-900"></p>
+                                        </div>
+                                        <div class="profile-meta-card">
+                                            <label class="text-sm text-gray-600">Email</label>
+                                            <p id="profile-email" class="text-lg font-semibold text-gray-900"></p>
+                                        </div>
+                                        <div class="profile-meta-card">
+                                            <label class="text-sm text-gray-600">Role</label>
+                                            <p id="profile-role" class="text-lg font-semibold text-gray-900 capitalize"></p>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
-                            <div>
-                                <label class="text-sm text-gray-600">Email</label>
-                                <p id="profile-email" class="text-lg font-semibold text-gray-900"></p>
-                            </div>
-                            <div>
-                                <label class="text-sm text-gray-600">Role</label>
-                                <p id="profile-role" class="text-lg font-semibold text-gray-900 capitalize"></p>
-                            </div>
+
+                            <form id="profile-form" class="profile-form" onsubmit="handleProfileUpdate(event)" enctype="multipart/form-data">
+                                <div class="profile-form-grid">
+                                    <label class="profile-field">
+                                        <span>Name</span>
+                                        <input id="profile-name-input" type="text" class="profile-input" placeholder="Enter your name" autocomplete="name">
+                                    </label>
+
+                                    <label class="profile-field">
+                                        <span>Email</span>
+                                        <input id="profile-email-input" type="email" class="profile-input" placeholder="Enter your email" autocomplete="email">
+                                    </label>
+
+                                    <label class="profile-field profile-field-full">
+                                        <span>New Password</span>
+                                        <input id="profile-password-input" type="password" class="profile-input" placeholder="Leave blank to keep your current password" autocomplete="new-password">
+                                        <small>Password must be at least 8 characters and include uppercase, lowercase, and a number.</small>
+                                    </label>
+
+                                    <label class="profile-field profile-field-full">
+                                        <span>Profile Photo</span>
+                                        <input id="profile-image-input" type="file" class="profile-file-input" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
+                                        <small>Accepted formats: JPG and PNG.</small>
+                                    </label>
+                                </div>
+
+                                <div class="profile-form-actions">
+                                    <button id="profile-update-button" type="submit" class="profile-save-button" data-ripple>Save Changes</button>
+                                    <p id="profile-form-status" class="profile-form-status">Only changed fields are submitted. Email and password updates will pause for OTP verification before anything is saved.</p>
+                                </div>
+                            </form>
                         </div>
                     </div>
 
@@ -1136,7 +1182,46 @@
         </div>
     </div>
 
-    <script src="../static/js/main.js?v=20260403-otp-fix"></script>
+    <div id="profile-otp-modal" class="app-modal hidden" aria-hidden="true">
+        <div class="app-modal-backdrop" onclick="closeProfileOtpModal()"></div>
+        <div class="app-modal-card payment-otp-card profile-otp-card" role="dialog" aria-modal="true" aria-labelledby="profile-otp-title">
+            <div class="app-modal-icon payment-otp-icon profile-otp-icon">ACC</div>
+            <h3 id="profile-otp-title" class="text-2xl font-bold text-gray-900">Verify Profile Update</h3>
+            <p class="payment-otp-copy">A secure change was requested for your account. Enter the OTP sent to your current registered email before we apply the update.</p>
+
+            <div class="payment-otp-meta">
+                <span class="payment-otp-pill" id="profile-otp-target">Profile update</span>
+                <span class="payment-otp-pill" id="profile-otp-fields">Sensitive change</span>
+                <span class="payment-otp-pill" id="profile-otp-expiry">5 min expiry</span>
+            </div>
+
+            <p class="payment-otp-email-label">Current registered email</p>
+            <p id="profile-otp-email" class="payment-otp-email">your registered email</p>
+            <p id="profile-otp-status" class="payment-otp-status">Enter the 6-digit OTP sent to your current email.</p>
+
+            <form id="profile-otp-form" class="payment-otp-form" onsubmit="submitProfileUpdateOtp(event)">
+                <input
+                    id="profile-otp-input"
+                    class="payment-otp-input"
+                    type="text"
+                    inputmode="numeric"
+                    maxlength="6"
+                    autocomplete="one-time-code"
+                    placeholder="Enter 6-digit OTP"
+                    aria-label="Profile OTP"
+                >
+                <p id="profile-otp-input-error" class="payment-otp-inline-error hidden" aria-live="polite"></p>
+                <div class="payment-otp-actions">
+                    <button id="profile-otp-verify-button" type="submit" class="cart-primary-cta" data-ripple>Verify & Update</button>
+                    <button id="profile-otp-resend" type="button" class="cart-secondary-cta" onclick="resendProfileUpdateOtp()">Resend OTP</button>
+                </div>
+            </form>
+
+            <button type="button" class="payment-otp-dismiss" onclick="closeProfileOtpModal()">Close</button>
+        </div>
+    </div>
+
+    <script src="../static/js/main.js?v=20260405-profile-update"></script>
     <script src="../static/js/ui-enhancements.js?v=20260403-otp-fix"></script>
     <script src="../static/js/color-extractor.js"></script>
     <script src="../static/js/storefront.js"></script>

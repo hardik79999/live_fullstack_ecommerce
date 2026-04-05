@@ -24,5 +24,7 @@ class Config:
     # 📁 File Upload Settings
     BASE_DIR = os.path.abspath(os.path.dirname(__file__))
     UPLOAD_FOLDER = os.path.join(BASE_DIR, 'frontend', 'static', 'uploads', 'products')
+    PROFILE_UPLOAD_FOLDER = os.path.join(BASE_DIR, 'frontend', 'static', 'uploads', 'profiles')
     MAX_CONTENT_LENGTH = 5 * 1024 * 1024  # Max 5MB file allowed
     ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg', 'webp'}
+    PROFILE_ALLOWED_EXTENSIONS = {'png', 'jpg', 'jpeg'}

@@ -51,6 +51,7 @@ def create_app(config_class=Config):
     register_api_error_handlers(app, jwt)
 
     from shop import models
+    from shop import profile_models
 
     # Blueprints Register
     from shop.auth.routes import auth_bp
