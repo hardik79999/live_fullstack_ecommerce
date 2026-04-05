@@ -997,6 +997,10 @@ const API = {
         return this.call('/user/address', 'POST', addressData);
     },
 
+    async fetchAddresses() {
+        return this.call('/user/address', 'GET');
+    },
+
     async updateAddress(addressUuid, addressData) {
         return this.call(`/user/address/${addressUuid}`, 'PATCH', addressData);
     },
@@ -2300,9 +2304,21 @@ async function loadCheckout() {
         return;
     }
 
-    const response = await API.fetchProfile();
-    if (response?.user) {
-        AppState.selectedAddresses = response.user.addresses || [];
+    const response = await API.fetchAddresses();
+    if (Array.isArray(response?.addresses)) {
+        AppState.selectedAddresses = response.addresses;
+    } else if (!Array.isArray(AppState.selectedAddresses)) {
+        AppState.selectedAddresses = [];
+    }
+
+    if (AppState.selectedAddresses.length > 0) {
+        const selectedStillExists = AppState.selectedAddresses.some((addr) => addr.uuid === AppState.selectedAddress);
+        if (!selectedStillExists) {
+            const defaultAddress = AppState.selectedAddresses.find((addr) => addr.is_default) || AppState.selectedAddresses[0];
+            AppState.selectedAddress = defaultAddress?.uuid || null;
+        }
+    } else {
+        AppState.selectedAddress = null;
     }
 
     const addressesDiv = document.getElementById('saved-addresses');
@@ -2377,6 +2393,9 @@ async function handleAddAddress(event) {
 
     const response = await API.saveAddress(addressData);
     if (response?.address_uuid) {
+        if (Array.isArray(response.addresses)) {
+            AppState.selectedAddresses = response.addresses;
+        }
         AppState.selectedAddress = response.address_uuid;
         showToast('Address saved successfully!', 'success');
         event.target.reset();

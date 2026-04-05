@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 
 from flask import Blueprint, current_app, request
 from flask_jwt_extended import get_jwt_identity, jwt_required
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from werkzeug.utils import secure_filename
 
 from shop.extensions import bcrypt, db
@@ -59,7 +60,13 @@ def _format_timestamp(value):
 
 
 def _get_active_profile_media(user):
-    profile_media = getattr(user, 'profile_media', None)
+    try:
+        profile_media = getattr(user, 'profile_media', None)
+    except (OperationalError, ProgrammingError):
+        db.session.rollback()
+        current_app.logger.warning("Profile media table is unavailable; continuing without profile images.")
+        return None
+
     if profile_media and profile_media.is_active:
         return profile_media
     return None
@@ -70,21 +77,34 @@ def _get_profile_image_url(user):
     return profile_media.image_url if profile_media else None
 
 
+def _serialize_address(address):
+    return {
+        "uuid": address.uuid,
+        "full_name": address.full_name,
+        "phone_number": address.phone_number,
+        "street": address.street,
+        "city": address.city,
+        "state": address.state,
+        "pincode": address.pincode,
+        "is_default": address.is_default,
+    }
+
+
+def _get_customer_addresses_payload(user_id):
+    addresses = Address.query.filter_by(
+        user_id=user_id,
+        is_active=True,
+    ).order_by(Address.is_default.desc(), Address.created_at.desc()).all()
+
+    return [_serialize_address(address) for address in addresses]
+
+
 def _build_profile_payload(user):
     addresses = []
     wishlist_count = 0
 
     if user.role.role_name == 'customer':
-        addresses = [{
-            "uuid": address.uuid,
-            "full_name": address.full_name,
-            "phone_number": address.phone_number,
-            "street": address.street,
-            "city": address.city,
-            "state": address.state,
-            "pincode": address.pincode,
-            "is_default": address.is_default,
-        } for address in user.addresses if address.is_active]
+        addresses = _get_customer_addresses_payload(user.id)
 
         wishlist_count = Wishlist.query.filter_by(
             user_id=user.id,
@@ -1459,11 +1479,26 @@ def add_address(current_customer):
         db.session.add(new_address)
         db.session.commit()
 
-        return success_response("Address saved successfully", status_code=201, address_uuid=new_address.uuid)
+        return success_response(
+            "Address saved successfully",
+            status_code=201,
+            address_uuid=new_address.uuid,
+            address=_serialize_address(new_address),
+            addresses=_get_customer_addresses_payload(current_customer.id),
+        )
     except Exception as exc:
         db.session.rollback()
         current_app.logger.exception("Failed to save address")
         return error_response("Failed to save address", status_code=500)
+
+
+@user_bp.route('/address', methods=['GET'])
+@customer_required(inject_user=True, kwarg_name='current_customer')
+def get_addresses(current_customer):
+    return success_response(
+        "Addresses loaded successfully.",
+        addresses=_get_customer_addresses_payload(current_customer.id),
+    )
 
 
 @user_bp.route('/address/<address_uuid>', methods=['PATCH'])
@@ -1507,7 +1542,12 @@ def update_address(current_customer, address_uuid):
 
         db.session.commit()
 
-        return success_response("Address updated successfully", address_uuid=address.uuid)
+        return success_response(
+            "Address updated successfully",
+            address_uuid=address.uuid,
+            address=_serialize_address(address),
+            addresses=_get_customer_addresses_payload(current_customer.id),
+        )
     except Exception as exc:
         db.session.rollback()
         current_app.logger.exception("Failed to update address")
@@ -1545,7 +1585,10 @@ def delete_address(current_customer, address_uuid):
 
         db.session.commit()
 
-        return success_response("Address deleted successfully")
+        return success_response(
+            "Address deleted successfully",
+            addresses=_get_customer_addresses_payload(current_customer.id),
+        )
     except Exception as exc:
         db.session.rollback()
         current_app.logger.exception("Failed to delete address")

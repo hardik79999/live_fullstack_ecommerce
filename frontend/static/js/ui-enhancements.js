@@ -591,6 +591,9 @@
             const response = await API.saveAddress(addressData);
             if (!response?.address_uuid) return;
 
+            if (Array.isArray(response.addresses)) {
+                AppState.selectedAddresses = response.addresses;
+            }
             AppState.selectedAddress = response.address_uuid;
             window.showToast('Address saved successfully!', 'success');
             event.target.reset();
