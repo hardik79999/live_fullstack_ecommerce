@@ -38,7 +38,7 @@ user_bp = Blueprint('user', __name__)
 
 PAYMENT_OTP_EXPIRY_MINUTES = 10
 PROFILE_OTP_EXPIRY_MINUTES = 5
-PROFILE_SENSITIVE_ACTION = OTPAction.password_reset
+PROFILE_SENSITIVE_ACTION = OTPAction.verification
 VIRTUAL_PAYMENT_METHODS = {
     PaymentMethod.card,
     PaymentMethod.upi,
@@ -125,7 +125,12 @@ def _validate_password_strength(password):
 
 
 def _get_request_payload():
-    is_form_request = bool(request.content_type and 'multipart/form-data' in request.content_type)
+    content_type = str(request.content_type or '').lower()
+    is_form_request = bool(
+        request.form
+        or 'multipart/form-data' in content_type
+        or 'application/x-www-form-urlencoded' in content_type
+    )
     payload = request.form if is_form_request else (request.get_json(silent=True) or {})
     return payload, is_form_request
 

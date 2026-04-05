@@ -20,7 +20,7 @@
     <script src="https://cdn.tailwindcss.com"></script>
     <link rel="stylesheet" href="../static/css/style.css">
     <link rel="stylesheet" href="../static/css/storefront.css">
-    <link rel="stylesheet" href="../static/css/app-experience.css?v=20260405-profile-update">
+    <link rel="stylesheet" href="../static/css/app-experience.css?v=20260405-account-recovery">
 </head>
 <body class="app-body bg-gray-50">
     <div class="app-orb app-orb-one" aria-hidden="true"></div>
@@ -245,6 +245,9 @@
                     <div class="mb-6">
                         <label class="block text-sm font-semibold text-gray-700 mb-2">Password</label>
                         <input type="password" id="login-password" required class="w-full px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500" placeholder="••••••••">
+                        <div class="mt-3 flex justify-end">
+                            <button type="button" onclick="openForgotPasswordModal()" class="text-sm font-semibold text-blue-600 hover:text-blue-800 transition">Forgot Password?</button>
+                        </div>
                     </div>
                     <button type="submit" class="w-full py-2 px-4 bg-blue-500 text-white rounded-lg hover:bg-blue-600 transition font-semibold">Login</button>
                 </form>
@@ -1221,10 +1224,94 @@
         </div>
     </div>
 
-    <script src="../static/js/main.js?v=20260405-profile-update"></script>
-    <script src="../static/js/ui-enhancements.js?v=20260403-otp-fix"></script>
+    <div id="forgot-password-modal" class="app-modal hidden" aria-hidden="true">
+        <div class="app-modal-backdrop" onclick="closeForgotPasswordModal()"></div>
+        <div class="app-modal-card payment-otp-card profile-otp-card forgot-password-card" role="dialog" aria-modal="true" aria-labelledby="forgot-password-title">
+            <div class="app-modal-icon payment-otp-icon profile-otp-icon">RST</div>
+            <h3 id="forgot-password-title" class="text-2xl font-bold text-gray-900">Reset Your Password</h3>
+            <p id="forgot-password-copy" class="payment-otp-copy">Enter your registered email and we will send a secure OTP to verify the request.</p>
+
+            <div class="payment-otp-meta">
+                <span class="payment-otp-pill" id="forgot-password-email-pill">registered email</span>
+                <span class="payment-otp-pill" id="forgot-password-expiry-pill">5 min expiry</span>
+            </div>
+
+            <p class="payment-otp-email-label">Recovery details</p>
+            <p id="forgot-password-email-hint" class="payment-otp-email">We only use your current registered email for password recovery.</p>
+            <p id="forgot-password-status" class="payment-otp-status">Request an OTP to begin password recovery.</p>
+            <p id="forgot-password-inline-error" class="payment-otp-inline-error hidden" aria-live="polite"></p>
+
+            <div id="forgot-password-stage-request">
+                <form id="forgot-password-request-form" class="payment-otp-form" onsubmit="requestForgotPasswordOtp(event)">
+                    <input
+                        id="forgot-password-email-input"
+                        class="payment-otp-input forgot-password-text-input"
+                        type="email"
+                        autocomplete="email"
+                        placeholder="Enter registered email"
+                        aria-label="Registered email"
+                    >
+                    <div class="payment-otp-actions">
+                        <button id="forgot-password-request-button" type="submit" class="cart-primary-cta" data-ripple>Send OTP</button>
+                        <button type="button" class="cart-secondary-cta" onclick="closeForgotPasswordModal()">Cancel</button>
+                    </div>
+                </form>
+            </div>
+
+            <div id="forgot-password-stage-verify" class="hidden">
+                <form id="forgot-password-verify-form" class="payment-otp-form" onsubmit="verifyForgotPasswordOtp(event)">
+                    <input
+                        id="forgot-password-otp-input"
+                        class="payment-otp-input"
+                        type="text"
+                        inputmode="numeric"
+                        maxlength="6"
+                        autocomplete="one-time-code"
+                        placeholder="Enter 6-digit OTP"
+                        aria-label="Forgot password OTP"
+                    >
+                    <div class="payment-otp-actions">
+                        <button id="forgot-password-verify-button" type="submit" class="cart-primary-cta" data-ripple>Verify OTP</button>
+                        <button id="forgot-password-resend-button" type="button" class="cart-secondary-cta" onclick="resendForgotPasswordOtp()">Resend OTP</button>
+                    </div>
+                </form>
+            </div>
+
+            <div id="forgot-password-stage-reset" class="hidden">
+                <form id="forgot-password-reset-form" class="payment-otp-form" onsubmit="resetForgotPasswordPassword(event)">
+                    <div class="space-y-3">
+                        <input
+                            id="forgot-password-new-password"
+                            class="payment-otp-input forgot-password-text-input"
+                            type="password"
+                            autocomplete="new-password"
+                            placeholder="Enter new password"
+                            aria-label="New password"
+                        >
+                        <input
+                            id="forgot-password-confirm-password"
+                            class="payment-otp-input forgot-password-text-input"
+                            type="password"
+                            autocomplete="new-password"
+                            placeholder="Confirm new password"
+                            aria-label="Confirm new password"
+                        >
+                    </div>
+                    <div class="payment-otp-actions">
+                        <button id="forgot-password-reset-button" type="submit" class="cart-primary-cta" data-ripple>Update Password</button>
+                        <button type="button" class="cart-secondary-cta" onclick="closeForgotPasswordModal()">Cancel</button>
+                    </div>
+                </form>
+            </div>
+
+            <button type="button" class="payment-otp-dismiss" onclick="closeForgotPasswordModal()">Close</button>
+        </div>
+    </div>
+
+    <script src="../static/js/main.js?v=20260405-account-recovery"></script>
+    <script src="../static/js/ui-enhancements.js?v=20260405-account-recovery"></script>
     <script src="../static/js/color-extractor.js"></script>
     <script src="../static/js/storefront.js"></script>
-    <script src="../static/js/app-experience.js?v=20260403-otp-fix"></script>
+    <script src="../static/js/app-experience.js?v=20260405-account-recovery"></script>
 </body>
 </html>

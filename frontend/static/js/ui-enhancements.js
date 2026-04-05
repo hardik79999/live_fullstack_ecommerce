@@ -1,4 +1,9 @@
 (() => {
+    if (window.__uiEnhancementsInitialized) {
+        return;
+    }
+    window.__uiEnhancementsInitialized = true;
+
     const activityState = {
         count: 0,
     };
@@ -256,6 +261,7 @@
 
         const modal = document.createElement('div');
         modal.className = 'app-modal';
+        modal.dataset.generatedModal = 'true';
         modal.innerHTML = `
             <div class="app-modal-backdrop" onclick="closeAppModal()"></div>
             <div class="app-modal-card">
@@ -294,6 +300,7 @@
                 : 'w-full px-4 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition font-semibold';
 
             modal.className = 'app-modal';
+            modal.dataset.generatedModal = 'true';
             modal.innerHTML = `
                 <div class="app-modal-backdrop"></div>
                 <div class="app-modal-card">
@@ -1407,7 +1414,16 @@
     };
 
     window.closeAppModal = function() {
-        document.querySelectorAll('.app-modal').forEach((modal) => modal.remove());
+        document.querySelectorAll('.app-modal[data-generated-modal="true"]').forEach((modal) => modal.remove());
+
+        window.closePaymentOtpModal?.();
+        window.closeProfileOtpModal?.(false);
+        window.closeForgotPasswordModal?.(false);
+
+        document.querySelectorAll('.app-modal:not([data-generated-modal="true"])').forEach((modal) => {
+            modal.classList.add('hidden');
+            modal.setAttribute('aria-hidden', 'true');
+        });
     };
 
     window.showPaymentSuccessNotification = function(orderUuid, emailStatus = '') {
@@ -1415,6 +1431,7 @@
 
         const modal = document.createElement('div');
         modal.className = 'app-modal';
+        modal.dataset.generatedModal = 'true';
         modal.innerHTML = `
             <div class="app-modal-backdrop" onclick="closeAppModal()"></div>
             <div class="app-modal-card">

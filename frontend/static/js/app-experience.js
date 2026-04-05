@@ -1,4 +1,9 @@
 (() => {
+    if (window.__appExperienceInitialized) {
+        return;
+    }
+    window.__appExperienceInitialized = true;
+
     const FALLBACK_IMAGE = 'data:image/svg+xml,%3Csvg xmlns="http://www.w3.org/2000/svg" width="320" height="320"%3E%3Cdefs%3E%3ClinearGradient id="g" x1="0" x2="1" y1="0" y2="1"%3E%3Cstop stop-color="%23dbeafe" /%3E%3Cstop offset="1" stop-color="%23cbd5e1" /%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width="100%25" height="100%25" rx="40" fill="url(%23g)" /%3E%3Cpath d="M78 226l68-74 48 52 42-30 70 52H78z" fill="%2394a3b8" /%3E%3Ccircle cx="118" cy="118" r="28" fill="%2393c5fd" /%3E%3C/svg%3E';
 
     const experienceState = {

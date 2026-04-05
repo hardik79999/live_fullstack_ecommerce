@@ -9,7 +9,9 @@ const CONFIG = {
     USER_KEY: 'user',
     CART_KEY: 'cart',
     PAYMENT_OTP_KEY: 'pendingPaymentVerification',
+    TOAST_CACHE_KEY: 'recentToastMeta',
     DEBOUNCE_DELAY: 300,
+    TOAST_DEDUPE_WINDOW_MS: 2200,
 };
 
 // ============================================
@@ -93,6 +95,7 @@ const AppState = {
         localStorage.removeItem(CONFIG.USER_KEY);
         localStorage.removeItem(CONFIG.PAYMENT_OTP_KEY);
         ProfileUpdateState?.clearPending?.();
+        ForgotPasswordState?.clear?.();
         localStorage.setItem(CONFIG.CART_KEY, JSON.stringify(this.cart));
         this.updateCartBadge();
         console.log('[STATE] Cleared');
@@ -111,6 +114,25 @@ const ProfileUpdateState = {
         this.pending = null;
         this.otpMeta = null;
     },
+};
+
+const ForgotPasswordState = {
+    resetToken: '',
+    email: '',
+    emailStatus: '',
+    verified: false,
+    expiresInMinutes: 5,
+    clear() {
+        this.resetToken = '';
+        this.email = '';
+        this.emailStatus = '';
+        this.verified = false;
+        this.expiresInMinutes = 5;
+    },
+};
+
+const ToastState = {
+    memory: new Map(),
 };
 
 function safeJsonParse(rawValue, fallbackValue) {
@@ -239,6 +261,11 @@ function isCustomerSession() {
 // ✅ INITIALIZATION - Run on page load
 // ============================================
 document.addEventListener('DOMContentLoaded', async () => {
+    if (window.__proShopMainInitialized) {
+        return;
+    }
+    window.__proShopMainInitialized = true;
+
     console.log('[INIT] Starting application...');
     
     // Load persisted state
@@ -263,6 +290,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     document.getElementById('profile-image-input')?.addEventListener('change', handleProfileImageSelection);
+    document.getElementById('forgot-password-email-input')?.addEventListener('input', clearForgotPasswordInlineError);
+    document.getElementById('forgot-password-otp-input')?.addEventListener('input', clearForgotPasswordInlineError);
+    document.getElementById('forgot-password-new-password')?.addEventListener('input', clearForgotPasswordInlineError);
+    document.getElementById('forgot-password-confirm-password')?.addEventListener('input', clearForgotPasswordInlineError);
     
     // Route to current hash
     router();
@@ -762,6 +793,7 @@ const API = {
             
             const options = {
                 method,
+                credentials: 'same-origin',
                 headers: {
                     'Content-Type': 'application/json',
                 },
@@ -862,6 +894,25 @@ const API = {
 
     async signup(username, email, password, role) {
         return this.call('/auth/signup', 'POST', { username, email, password, role });
+    },
+
+    async requestForgotPasswordOtp(email, requestConfig = {}) {
+        return this.call('/auth/forgot-password/request', 'POST', { email }, requestConfig);
+    },
+
+    async verifyForgotPasswordOtp(resetToken, otpCode, requestConfig = {}) {
+        return this.call('/auth/forgot-password/verify-otp', 'POST', {
+            reset_token: resetToken,
+            otp_code: otpCode,
+        }, requestConfig);
+    },
+
+    async resetForgotPassword(resetToken, password, confirmPassword, requestConfig = {}) {
+        return this.call('/auth/forgot-password/reset', 'POST', {
+            reset_token: resetToken,
+            password,
+            confirm_password: confirmPassword,
+        }, requestConfig);
     },
 
     async logout() {
@@ -993,9 +1044,66 @@ const API = {
 // ✅ UI UTILITIES
 // ============================================
 
-function showToast(message, type = 'info', duration = 3000) {
+function getToastSignature(message, type = 'info', key = '') {
+    const normalizedMessage = String(message || '').trim().toLowerCase();
+    return `${String(type || 'info').trim().toLowerCase()}::${String(key || normalizedMessage)}`;
+}
+
+function getStoredToastMeta() {
+    try {
+        return safeJsonParse(sessionStorage.getItem(CONFIG.TOAST_CACHE_KEY), {});
+    } catch (error) {
+        return {};
+    }
+}
+
+function setStoredToastMeta(signature) {
+    try {
+        sessionStorage.setItem(CONFIG.TOAST_CACHE_KEY, JSON.stringify({
+            signature,
+            timestamp: Date.now(),
+        }));
+    } catch (error) {
+        console.warn('[TOAST] Unable to persist toast metadata:', error);
+    }
+}
+
+function shouldSuppressToast(signature, dedupeWindowMs) {
+    const now = Date.now();
+    const lastMemoryTimestamp = ToastState.memory.get(signature);
+    if (lastMemoryTimestamp && (now - lastMemoryTimestamp) < dedupeWindowMs) {
+        return true;
+    }
+
+    const storedMeta = getStoredToastMeta();
+    if (storedMeta?.signature === signature && (now - Number(storedMeta.timestamp || 0)) < dedupeWindowMs) {
+        return true;
+    }
+
+    ToastState.memory.set(signature, now);
+    setStoredToastMeta(signature);
+    return false;
+}
+
+function showToast(message, type = 'info', duration = 3000, options = {}) {
+    if (typeof duration === 'object' && duration !== null) {
+        options = duration;
+        duration = Number(options.duration || 3000);
+    }
+
+    const normalizedMessage = String(message || '').trim();
+    if (!normalizedMessage) return null;
+
+    const dedupeWindowMs = Number(options?.dedupeWindowMs || CONFIG.TOAST_DEDUPE_WINDOW_MS || 2200);
+    const dedupeEnabled = options?.dedupe !== false;
+    const signature = getToastSignature(normalizedMessage, type, options?.key || '');
+
+    if (dedupeEnabled && shouldSuppressToast(signature, dedupeWindowMs)) {
+        return null;
+    }
+
     const toastContainer = document.getElementById('toast-container');
-    if (!toastContainer) return;
+    if (!toastContainer) return null;
     
     const toast = document.createElement('div');
     toast.className = `toast toast-${type}`;
@@ -1004,7 +1112,7 @@ function showToast(message, type = 'info', duration = 3000) {
     
     toast.innerHTML = `
         <span class="toast-icon">${icons[type] || 'i'}</span>
-        <span>${escapeHtml(message)}</span>
+        <span>${escapeHtml(normalizedMessage)}</span>
     `;
     
     toastContainer.appendChild(toast);
@@ -1013,6 +1121,8 @@ function showToast(message, type = 'info', duration = 3000) {
         toast.classList.add('removing');
         setTimeout(() => toast.remove(), 300);
     }, duration);
+
+    return toast;
 }
 
 window.showToast = showToast;
@@ -2756,6 +2866,8 @@ function switchAdminTab(tab) {
 // ============================================
 
 function switchAuthTab(tab) {
+    closeForgotPasswordModal(true);
+
     if (tab === 'login') {
         document.getElementById('login-form').style.display = 'block';
         document.getElementById('signup-form').style.display = 'none';
@@ -2780,17 +2892,21 @@ function toggleMobileMenu() {
 
 let currentSlideIndex = 0;
 let totalSlides = 0;
+let isSliderKeyboardListenerBound = false;
 
 function initializeImageSlider(images) {
     totalSlides = images.length;
     if (totalSlides === 0) return;
     
     showSlide(0);
-    
-    document.addEventListener('keydown', (e) => {
-        if (e.key === 'ArrowLeft') previousSlide();
-        if (e.key === 'ArrowRight') nextSlide();
-    });
+
+    if (!isSliderKeyboardListenerBound) {
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowLeft') previousSlide();
+            if (e.key === 'ArrowRight') nextSlide();
+        });
+        isSliderKeyboardListenerBound = true;
+    }
 }
 
 function showSlide(index) {
@@ -3807,10 +3923,6 @@ async function finalizeProfileUpdateSuccess(payload = {}) {
     closeProfileOtpModal(true);
     setProfileUpdateFormLoading(false);
 
-    if (payload?.otp_verified && !successMessage.toLowerCase().includes('otp verified')) {
-        showToast('OTP verified successfully.', 'success');
-    }
-
     showToast(successMessage, 'success');
     await loadProfile();
 }
@@ -3952,3 +4064,375 @@ window.handleProfileUpdate = handleProfileUpdate;
 window.submitProfileUpdateOtp = submitProfileUpdateOtp;
 window.resendProfileUpdateOtp = resendProfileUpdateOtp;
 window.closeProfileOtpModal = closeProfileOtpModal;
+
+function setForgotPasswordStep(step = 'request') {
+    const titleEl = document.getElementById('forgot-password-title');
+    const copyEl = document.getElementById('forgot-password-copy');
+    const emailHintEl = document.getElementById('forgot-password-email-hint');
+    const statusEl = document.getElementById('forgot-password-status');
+    const maskedEmail = maskEmailAddress(ForgotPasswordState.email || document.getElementById('login-email')?.value || '');
+
+    const copyByStep = {
+        request: {
+            title: 'Reset Your Password',
+            copy: 'Enter your registered email and we will send a secure OTP to verify the request.',
+            hint: 'We only use your current registered email for password recovery.',
+            status: 'Request an OTP to begin password recovery.',
+        },
+        verify: {
+            title: 'Verify OTP',
+            copy: 'Enter the 6-digit OTP sent to your registered email before you reset your password.',
+            hint: `Registered email: ${maskedEmail}`,
+            status: 'Enter the OTP exactly as received in your email.',
+        },
+        reset: {
+            title: 'Create New Password',
+            copy: 'Your OTP is verified. Create a strong new password to complete recovery.',
+            hint: `Verified email: ${maskedEmail}`,
+            status: 'Choose a strong password with uppercase, lowercase, and a number.',
+        },
+    };
+
+    const stepConfig = copyByStep[step] || copyByStep.request;
+
+    if (titleEl) titleEl.textContent = stepConfig.title;
+    if (copyEl) copyEl.textContent = stepConfig.copy;
+    if (emailHintEl) emailHintEl.textContent = stepConfig.hint;
+    if (statusEl) {
+        statusEl.textContent = stepConfig.status;
+        statusEl.classList.remove('is-warning', 'is-success');
+    }
+
+    ['request', 'verify', 'reset'].forEach((stage) => {
+        document.getElementById(`forgot-password-stage-${stage}`)?.classList.toggle('hidden', stage !== step);
+    });
+}
+
+function setForgotPasswordStatus(message = '', tone = '') {
+    const statusEl = document.getElementById('forgot-password-status');
+    if (!statusEl) return;
+
+    statusEl.textContent = String(message || '').trim() || ' ';
+    statusEl.classList.toggle('is-warning', tone === 'warning');
+    statusEl.classList.toggle('is-success', tone === 'success');
+}
+
+function setForgotPasswordInlineError(message = '') {
+    const errorEl = document.getElementById('forgot-password-inline-error');
+    const hasMessage = Boolean(String(message || '').trim());
+
+    if (errorEl) {
+        errorEl.textContent = hasMessage ? String(message).trim() : '';
+        errorEl.classList.toggle('hidden', !hasMessage);
+    }
+}
+
+function clearForgotPasswordInlineError() {
+    setForgotPasswordInlineError('');
+}
+
+function resetForgotPasswordUi() {
+    document.getElementById('forgot-password-request-form')?.reset();
+    document.getElementById('forgot-password-verify-form')?.reset();
+    document.getElementById('forgot-password-reset-form')?.reset();
+    clearForgotPasswordInlineError();
+    setForgotPasswordStatus('Request an OTP to begin password recovery.');
+    setForgotPasswordStep('request');
+}
+
+function openForgotPasswordModal() {
+    const modal = document.getElementById('forgot-password-modal');
+    const loginEmail = String(document.getElementById('login-email')?.value || '').trim();
+    if (!modal) return;
+
+    ForgotPasswordState.clear();
+    resetForgotPasswordUi();
+
+    const emailInput = document.getElementById('forgot-password-email-input');
+    if (emailInput && loginEmail) {
+        emailInput.value = loginEmail;
+    }
+
+    modal.classList.remove('hidden');
+    modal.setAttribute('aria-hidden', 'false');
+    window.setTimeout(() => {
+        emailInput?.focus();
+    }, 80);
+}
+
+function closeForgotPasswordModal(clearState = true) {
+    const modal = document.getElementById('forgot-password-modal');
+    if (modal) {
+        modal.classList.add('hidden');
+        modal.setAttribute('aria-hidden', 'true');
+    }
+
+    if (clearState) {
+        ForgotPasswordState.clear();
+        resetForgotPasswordUi();
+    }
+}
+
+function setForgotPasswordLoading(targetId, isLoading, busyLabel, idleLabel) {
+    const button = document.getElementById(targetId);
+    if (!button) return;
+
+    if (!button.dataset.defaultLabel) {
+        button.dataset.defaultLabel = idleLabel || button.textContent.trim();
+    }
+
+    button.disabled = Boolean(isLoading);
+    button.textContent = isLoading ? busyLabel : (idleLabel || button.dataset.defaultLabel || '');
+}
+
+async function requestForgotPasswordOtp(event) {
+    event?.preventDefault();
+
+    const emailInput = document.getElementById('forgot-password-email-input');
+    const email = String(emailInput?.value || '').trim().toLowerCase();
+
+    clearForgotPasswordInlineError();
+
+    if (!email) {
+        setForgotPasswordInlineError('Please enter your registered email address.');
+        emailInput?.focus();
+        return;
+    }
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        setForgotPasswordInlineError('Please enter a valid email address.');
+        emailInput?.focus();
+        return;
+    }
+
+    setForgotPasswordLoading('forgot-password-request-button', true, 'Sending OTP...', 'Send OTP');
+
+    try {
+        const response = await API.requestForgotPasswordOtp(email, {
+            suppressErrorToast: true,
+            includeResponseMeta: true,
+        });
+
+        if (!response) {
+            setForgotPasswordInlineError('Unable to send OTP right now. Please try again.');
+            showToast('Unable to send OTP right now. Please try again.', 'error');
+            return;
+        }
+
+        if (!response.ok) {
+            setForgotPasswordInlineError(response.message || 'Unable to send OTP right now.');
+            showToast(response.message || 'Unable to send OTP right now.', 'error');
+            return;
+        }
+
+        const payload = response.data || {};
+        ForgotPasswordState.resetToken = payload.reset_token || '';
+        ForgotPasswordState.email = email;
+        ForgotPasswordState.emailStatus = payload.email_status || '';
+        ForgotPasswordState.verified = false;
+        ForgotPasswordState.expiresInMinutes = Number(payload.expires_in_minutes || 5) || 5;
+
+        const emailPill = document.getElementById('forgot-password-email-pill');
+        const expiryPill = document.getElementById('forgot-password-expiry-pill');
+        if (emailPill) emailPill.textContent = maskEmailAddress(email);
+        if (expiryPill) expiryPill.textContent = `${ForgotPasswordState.expiresInMinutes} min expiry`;
+        setForgotPasswordStep('verify');
+        setForgotPasswordStatus(
+            payload.email_status === 'failed'
+                ? 'OTP generated, but email delivery failed. Use resend to request a fresh code.'
+                : `OTP sent to ${maskEmailAddress(email)}.`,
+            payload.email_status === 'failed' ? 'warning' : 'success'
+        );
+        showToast(
+            payload.message || 'OTP sent to your registered email.',
+            payload.email_status === 'failed' ? 'warning' : 'success'
+        );
+    } finally {
+        setForgotPasswordLoading('forgot-password-request-button', false, 'Sending OTP...', 'Send OTP');
+    }
+}
+
+async function verifyForgotPasswordOtp(event) {
+    event?.preventDefault();
+
+    const otpInput = document.getElementById('forgot-password-otp-input');
+    const otpCode = String(otpInput?.value || '').trim();
+
+    clearForgotPasswordInlineError();
+
+    if (!ForgotPasswordState.resetToken) {
+        setForgotPasswordInlineError('No active password reset request found. Start again.');
+        setForgotPasswordStep('request');
+        return;
+    }
+
+    if (!/^\d{6}$/.test(otpCode)) {
+        setForgotPasswordInlineError('Please enter a valid 6-digit OTP.');
+        otpInput?.focus();
+        return;
+    }
+
+    setForgotPasswordLoading('forgot-password-verify-button', true, 'Verifying OTP...', 'Verify OTP');
+
+    try {
+        const response = await API.verifyForgotPasswordOtp(ForgotPasswordState.resetToken, otpCode, {
+            suppressErrorToast: true,
+            includeResponseMeta: true,
+        });
+
+        if (!response) {
+            setForgotPasswordInlineError('Unable to verify OTP right now. Please try again.');
+            showToast('Unable to verify OTP right now. Please try again.', 'error');
+            return;
+        }
+
+        if (!response.ok) {
+            const attemptsRemaining = Number(response.data?.attempts_remaining);
+            const suffix = Number.isFinite(attemptsRemaining) && attemptsRemaining >= 0
+                ? ` Attempts remaining: ${attemptsRemaining}.`
+                : '';
+            setForgotPasswordInlineError(`${response.message || 'Invalid OTP.'}${suffix}`);
+            showToast(response.message || 'Invalid OTP. Please try again.', 'error');
+
+            if (response.status === 429 || String(response.message || '').toLowerCase().includes('request a new otp')) {
+                ForgotPasswordState.clear();
+                setForgotPasswordStep('request');
+            }
+
+            otpInput?.focus();
+            otpInput?.select?.();
+            return;
+        }
+
+        ForgotPasswordState.verified = true;
+        setForgotPasswordStep('reset');
+        setForgotPasswordStatus('OTP verified successfully. Create your new password now.', 'success');
+        showToast(response.data?.message || 'OTP verified successfully.', 'success');
+        document.getElementById('forgot-password-new-password')?.focus();
+    } finally {
+        setForgotPasswordLoading('forgot-password-verify-button', false, 'Verifying OTP...', 'Verify OTP');
+    }
+}
+
+async function resendForgotPasswordOtp() {
+    if (!ForgotPasswordState.email) {
+        setForgotPasswordStep('request');
+        setForgotPasswordInlineError('Enter your email again to request a fresh OTP.');
+        return;
+    }
+
+    setForgotPasswordLoading('forgot-password-resend-button', true, 'Sending...', 'Resend OTP');
+
+    try {
+        const response = await API.requestForgotPasswordOtp(ForgotPasswordState.email, {
+            suppressErrorToast: true,
+            includeResponseMeta: true,
+        });
+
+        if (!response) {
+            showToast('Unable to resend OTP right now. Please try again.', 'error');
+            return;
+        }
+
+        if (!response.ok) {
+            showToast(response.message || 'Unable to resend OTP right now.', 'error');
+            return;
+        }
+
+        const payload = response.data || {};
+        ForgotPasswordState.resetToken = payload.reset_token || ForgotPasswordState.resetToken;
+        ForgotPasswordState.emailStatus = payload.email_status || '';
+        ForgotPasswordState.verified = false;
+        ForgotPasswordState.expiresInMinutes = Number(payload.expires_in_minutes || ForgotPasswordState.expiresInMinutes || 5) || 5;
+
+        const expiryPill = document.getElementById('forgot-password-expiry-pill');
+        if (expiryPill) expiryPill.textContent = `${ForgotPasswordState.expiresInMinutes} min expiry`;
+        setForgotPasswordStatus(
+            payload.email_status === 'failed'
+                ? 'OTP generated, but email delivery failed. Try resend again in a moment.'
+                : `OTP sent again to ${maskEmailAddress(ForgotPasswordState.email)}.`,
+            payload.email_status === 'failed' ? 'warning' : 'success'
+        );
+        showToast(
+            payload.message || 'OTP sent again to your registered email.',
+            payload.email_status === 'failed' ? 'warning' : 'success'
+        );
+    } finally {
+        setForgotPasswordLoading('forgot-password-resend-button', false, 'Sending...', 'Resend OTP');
+    }
+}
+
+async function resetForgotPasswordPassword(event) {
+    event?.preventDefault();
+
+    const passwordInput = document.getElementById('forgot-password-new-password');
+    const confirmInput = document.getElementById('forgot-password-confirm-password');
+    const password = String(passwordInput?.value || '');
+    const confirmPassword = String(confirmInput?.value || '');
+
+    clearForgotPasswordInlineError();
+
+    if (!ForgotPasswordState.resetToken || !ForgotPasswordState.verified) {
+        setForgotPasswordInlineError('Verify the OTP before resetting your password.');
+        setForgotPasswordStep('verify');
+        return;
+    }
+
+    if (!password || !confirmPassword) {
+        setForgotPasswordInlineError('Please fill in both password fields.');
+        return;
+    }
+
+    if (password !== confirmPassword) {
+        setForgotPasswordInlineError('Passwords do not match.');
+        confirmInput?.focus();
+        return;
+    }
+
+    const passwordError = validateProfilePassword(password);
+    if (passwordError) {
+        setForgotPasswordInlineError(passwordError);
+        passwordInput?.focus();
+        return;
+    }
+
+    setForgotPasswordLoading('forgot-password-reset-button', true, 'Updating Password...', 'Update Password');
+
+    try {
+        const response = await API.resetForgotPassword(ForgotPasswordState.resetToken, password, confirmPassword, {
+            suppressErrorToast: true,
+            includeResponseMeta: true,
+        });
+
+        if (!response) {
+            setForgotPasswordInlineError('Unable to update password right now. Please try again.');
+            showToast('Unable to update password right now. Please try again.', 'error');
+            return;
+        }
+
+        if (!response.ok) {
+            setForgotPasswordInlineError(response.message || 'Unable to update password right now.');
+            showToast(response.message || 'Unable to update password right now.', 'error');
+            return;
+        }
+
+        const rememberedEmail = ForgotPasswordState.email;
+        closeForgotPasswordModal(true);
+        switchAuthTab('login');
+        const loginEmailField = document.getElementById('login-email');
+        if (loginEmailField) {
+            loginEmailField.value = rememberedEmail || loginEmailField.value;
+        }
+        document.getElementById('login-password')?.focus();
+        showToast(response.data?.message || 'Password updated successfully. You can login now.', 'success');
+    } finally {
+        setForgotPasswordLoading('forgot-password-reset-button', false, 'Updating Password...', 'Update Password');
+    }
+}
+
+window.openForgotPasswordModal = openForgotPasswordModal;
+window.closeForgotPasswordModal = closeForgotPasswordModal;
+window.requestForgotPasswordOtp = requestForgotPasswordOtp;
+window.verifyForgotPasswordOtp = verifyForgotPasswordOtp;
+window.resendForgotPasswordOtp = resendForgotPasswordOtp;
+window.resetForgotPasswordPassword = resetForgotPasswordPassword;
