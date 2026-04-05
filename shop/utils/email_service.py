@@ -72,57 +72,84 @@ def _email_shell(*, eyebrow, title, content_html, footer_text='Pro Shop'):
 
 
 def _send_html_email(subject, recipients, html_body):
+    if not recipients:
+        current_app.logger.warning('Email skipped for subject "%s": no recipients provided.', subject)
+        return False
+
+    mail_server = current_app.config.get('MAIL_SERVER')
+    sender = current_app.config.get('MAIL_DEFAULT_SENDER')
+    if not mail_server or not sender:
+        current_app.logger.warning(
+            'Email skipped for subject "%s": mail configuration is incomplete.',
+            subject,
+        )
+        return False
+
     msg = Message(
         subject=subject,
         recipients=recipients,
         html=html_body,
-        sender=current_app.config['MAIL_DEFAULT_SENDER'],
+        sender=sender,
     )
-    mail.send(msg)
+
+    try:
+        mail.send(msg)
+        return True
+    except Exception as exc:
+        current_app.logger.exception('Email send failed for subject "%s": %s', subject, exc)
+        return False
 
 
 def send_verification_email(user_email):
-    token = generate_verification_token(user_email)
-    verify_url = url_for('auth.verify_email', token=token, _external=True)
+    try:
+        token = generate_verification_token(user_email)
+        verify_url = url_for('auth.verify_email', token=token, _external=True)
 
-    body = f"""
-    <p style="margin:0 0 16px;">Your account is ready. Verify your email to activate secure login access.</p>
-    <div style="margin:0 0 20px; padding:18px; border:1px solid #E5E7EB; border-radius:18px; background:#F9FAFB;">
-        <p style="margin:0 0 14px; color:#111827; font-weight:600;">This verification link stays active for 10 minutes.</p>
-        <a href="{verify_url}" style="display:inline-block; padding:12px 20px; border-radius:12px; background:#4F46E5; color:#FFFFFF; text-decoration:none; font-weight:700;">Verify My Email</a>
-    </div>
-    <p style="margin:0 0 8px; color:#6B7280;">If the button does not open, copy this link into your browser:</p>
-    <p style="margin:0; word-break:break-all; color:#4F46E5;">{verify_url}</p>
-    """
+        body = f"""
+        <p style="margin:0 0 16px;">Your account is ready. Verify your email to activate secure login access.</p>
+        <div style="margin:0 0 20px; padding:18px; border:1px solid #E5E7EB; border-radius:18px; background:#F9FAFB;">
+            <p style="margin:0 0 14px; color:#111827; font-weight:600;">This verification link stays active for 10 minutes.</p>
+            <a href="{verify_url}" style="display:inline-block; padding:12px 20px; border-radius:12px; background:#4F46E5; color:#FFFFFF; text-decoration:none; font-weight:700;">Verify My Email</a>
+        </div>
+        <p style="margin:0 0 8px; color:#6B7280;">If the button does not open, copy this link into your browser:</p>
+        <p style="margin:0; word-break:break-all; color:#4F46E5;">{verify_url}</p>
+        """
 
-    html_body = _email_shell(
-        eyebrow='Account Verification',
-        title='Verify Your Email',
-        content_html=body,
-    )
-    _send_html_email('Verify your E-Commerce Pro Account', [user_email], html_body)
+        html_body = _email_shell(
+            eyebrow='Account Verification',
+            title='Verify Your Email',
+            content_html=body,
+        )
+        return _send_html_email('Verify your E-Commerce Pro Account', [user_email], html_body)
+    except Exception as exc:
+        current_app.logger.exception('Verification email preparation failed for %s: %s', user_email, exc)
+        return False
 
 
 def send_category_request_email_to_admin(admin_emails, seller_name, category_name):
-    body = f"""
-    <p style="margin:0 0 16px;">A seller has requested approval for a protected selling category.</p>
-    <div style="margin:0 0 18px; padding:18px; border:1px solid #E5E7EB; border-radius:18px; background:#F9FAFB; text-align:left;">
-        <p style="margin:0 0 8px;"><strong>Seller:</strong> {seller_name}</p>
-        <p style="margin:0;"><strong>Category:</strong> {category_name}</p>
-    </div>
-    <p style="margin:0;">Open the admin dashboard on localhost to review and approve or decline the request.</p>
-    """
+    try:
+        body = f"""
+        <p style="margin:0 0 16px;">A seller has requested approval for a protected selling category.</p>
+        <div style="margin:0 0 18px; padding:18px; border:1px solid #E5E7EB; border-radius:18px; background:#F9FAFB; text-align:left;">
+            <p style="margin:0 0 8px;"><strong>Seller:</strong> {seller_name}</p>
+            <p style="margin:0;"><strong>Category:</strong> {category_name}</p>
+        </div>
+        <p style="margin:0;">Open the admin dashboard on localhost to review and approve or decline the request.</p>
+        """
 
-    html_body = _email_shell(
-        eyebrow='Admin Action Required',
-        title='New Category Approval Request',
-        content_html=body,
-    )
-    _send_html_email(
-        f'Action Required: Category Request from {seller_name}',
-        admin_emails,
-        html_body,
-    )
+        html_body = _email_shell(
+            eyebrow='Admin Action Required',
+            title='New Category Approval Request',
+            content_html=body,
+        )
+        return _send_html_email(
+            f'Action Required: Category Request from {seller_name}',
+            admin_emails,
+            html_body,
+        )
+    except Exception as exc:
+        current_app.logger.exception('Admin category email preparation failed: %s', exc)
+        return False
 
 
 def send_order_status_email(customer_email, customer_name, order_uuid, order_status, total_amount, items, latest_message=None):
@@ -175,12 +202,11 @@ def send_order_status_email(customer_email, customer_name, order_uuid, order_sta
             title='Your Order Status Changed',
             content_html=body,
         )
-        _send_html_email(
+        return _send_html_email(
             f'Pro Shop Order Update - #{order_uuid[:8]}',
             [customer_email],
             html_body,
         )
-        return True
     except Exception as exc:
         current_app.logger.exception('Order email failed: %s', exc)
         return False
@@ -207,12 +233,11 @@ def send_payment_otp_email(customer_email, customer_name, order_uuid, otp_code, 
             content_html=body,
             footer_text='Pro Shop secure checkout',
         )
-        _send_html_email(
+        return _send_html_email(
             f'Pro Shop Payment OTP - Order #{order_uuid[:8]}',
             [customer_email],
             html_body,
         )
-        return True
     except Exception as exc:
         current_app.logger.exception('Payment OTP email failed: %s', exc)
         return False
@@ -244,12 +269,11 @@ def send_profile_otp_email(customer_email, customer_name, otp_code, expires_in_m
             content_html=body,
             footer_text='Pro Shop Secure Account Management',
         )
-        _send_html_email(
+        return _send_html_email(
             'Pro Shop - Verify Your Profile Update',
             [customer_email],
             html_body,
         )
-        return True
     except Exception as exc:
         current_app.logger.exception('Profile OTP email failed: %s', exc)
         return False
@@ -276,12 +300,11 @@ def send_password_reset_otp_email(customer_email, customer_name, otp_code, expir
             content_html=body,
             footer_text='Pro Shop Secure Account Recovery',
         )
-        _send_html_email(
+        return _send_html_email(
             'Pro Shop - Password Reset OTP',
             [customer_email],
             html_body,
         )
-        return True
     except Exception as exc:
         current_app.logger.exception('Password reset OTP email failed: %s', exc)
         return False

@@ -355,12 +355,11 @@ def request_category_approval(current_seller):
             if active_admins:
                 admin_emails = [admin.email for admin in active_admins if admin.email]
                 if admin_emails:
-                    send_category_request_email_to_admin(
+                    email_sent = send_category_request_email_to_admin(
                         admin_emails=admin_emails,
                         seller_name=current_seller.username,
                         category_name=category.name,
                     )
-                    email_sent = True
         except Exception as exc:
             current_app.logger.warning('Admin email sending failed: %s', exc)
 

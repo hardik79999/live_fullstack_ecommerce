@@ -591,13 +591,15 @@
             const response = await API.saveAddress(addressData);
             if (!response?.address_uuid) return;
 
-            if (Array.isArray(response.addresses)) {
-                AppState.selectedAddresses = response.addresses;
-            }
-            AppState.selectedAddress = response.address_uuid;
-            window.showToast('Address saved successfully!', 'success');
+            window.showToast(response.message || 'Address saved successfully!', 'success');
             event.target.reset();
-            await window.loadCheckout();
+            await window.loadCheckout({
+                addresses: Array.isArray(response.addresses) ? response.addresses : null,
+                selectedAddress: response.address_uuid,
+            });
+        } catch (error) {
+            console.error('[CHECKOUT] Failed to save address:', error);
+            window.showToast('Unable to save address right now. Please try again.', 'error');
         } finally {
             setSubmitButtonState(event.target, false);
         }

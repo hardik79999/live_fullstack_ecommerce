@@ -140,18 +140,22 @@ def signup():
     db.session.add(new_user)
     db.session.commit()
 
-    try:
-        send_verification_email(new_user.email)
-        if requested_role == 'seller':
-            current_app.logger.info('New seller registered: %s (%s)', username, email)
-        email_status = 'Verification email sent!'
-    except Exception as exc:
-        current_app.logger.warning('Verification email failed for %s: %s', email, exc)
-        email_status = 'Account created, but failed to send verification email.'
+    email_sent = send_verification_email(new_user.email)
+    if requested_role == 'seller':
+        current_app.logger.info('New seller registered: %s (%s)', username, email)
+
+    email_status = 'Verification email sent!' if email_sent else 'Account created, but verification email could not be sent.'
+    response_message = (
+        f"{requested_role.capitalize()} registered successfully! Please check your email to verify."
+        if email_sent
+        else f"{requested_role.capitalize()} registered successfully, but the verification email could not be sent right now."
+    )
 
     return success_response(
-        f"{requested_role.capitalize()} registered successfully! Please check your email to verify.",
+        response_message,
         status_code=201,
+        notification_status='success' if email_sent else 'warning',
+        email_delivery='sent' if email_sent else 'failed',
         email_status=email_status,
     )
 

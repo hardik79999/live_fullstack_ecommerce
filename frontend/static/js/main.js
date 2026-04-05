@@ -2290,7 +2290,7 @@ async function proceedToCheckout() {
     navigateTo('#checkout');
 }
 
-async function loadCheckout() {
+async function loadCheckout(options = {}) {
     if (!isCustomerSession()) {
         showToast('Only customers can access checkout', 'error');
         navigateTo('#login');
@@ -2304,11 +2304,19 @@ async function loadCheckout() {
         return;
     }
 
-    const response = await API.fetchAddresses();
-    if (Array.isArray(response?.addresses)) {
-        AppState.selectedAddresses = response.addresses;
+    if (Array.isArray(options.addresses)) {
+        AppState.selectedAddresses = options.addresses;
     } else if (!Array.isArray(AppState.selectedAddresses)) {
         AppState.selectedAddresses = [];
+    } else {
+        const response = await API.fetchAddresses();
+        if (Array.isArray(response?.addresses)) {
+            AppState.selectedAddresses = response.addresses;
+        }
+    }
+
+    if (options.selectedAddress) {
+        AppState.selectedAddress = options.selectedAddress;
     }
 
     if (AppState.selectedAddresses.length > 0) {
@@ -2377,29 +2385,35 @@ function selectAddress(addressUuid) {
 async function handleAddAddress(event) {
     event.preventDefault();
 
-    const addressData = {
-        full_name: document.getElementById('addr-name')?.value || '',
-        phone_number: document.getElementById('addr-phone')?.value || '',
-        street: document.getElementById('addr-street')?.value || '',
-        city: document.getElementById('addr-city')?.value || '',
-        state: document.getElementById('addr-state')?.value || '',
-        pincode: document.getElementById('addr-pincode')?.value || ''
-    };
+    try {
+        const addressData = {
+            full_name: document.getElementById('addr-name')?.value || '',
+            phone_number: document.getElementById('addr-phone')?.value || '',
+            street: document.getElementById('addr-street')?.value || '',
+            city: document.getElementById('addr-city')?.value || '',
+            state: document.getElementById('addr-state')?.value || '',
+            pincode: document.getElementById('addr-pincode')?.value || ''
+        };
 
-    if (!addressData.full_name || !addressData.phone_number || !addressData.street || !addressData.city || !addressData.state || !addressData.pincode) {
-        showToast('Please fill in all address fields', 'warning');
-        return;
-    }
-
-    const response = await API.saveAddress(addressData);
-    if (response?.address_uuid) {
-        if (Array.isArray(response.addresses)) {
-            AppState.selectedAddresses = response.addresses;
+        if (!addressData.full_name || !addressData.phone_number || !addressData.street || !addressData.city || !addressData.state || !addressData.pincode) {
+            showToast('Please fill in all address fields', 'warning');
+            return;
         }
-        AppState.selectedAddress = response.address_uuid;
-        showToast('Address saved successfully!', 'success');
+
+        const response = await API.saveAddress(addressData);
+        if (!response?.address_uuid) {
+            return;
+        }
+
+        showToast(response.message || 'Address saved successfully!', 'success');
         event.target.reset();
-        await loadCheckout();
+        await loadCheckout({
+            addresses: Array.isArray(response.addresses) ? response.addresses : null,
+            selectedAddress: response.address_uuid,
+        });
+    } catch (error) {
+        console.error('[CHECKOUT] Failed to save address:', error);
+        showToast('Unable to save address right now. Please try again.', 'error');
     }
 }
 
